@@ -1390,7 +1390,7 @@
         </div>
         <div class="two-col">
           <div>
-            <div class="sub" style="margin-bottom:8px;">Split by type</div>
+            <div class="sub" style="margin-bottom:8px;">Split by item</div>
             <div id="astSplit"></div>
           </div>
           <div>
@@ -3472,8 +3472,9 @@
       const latestByName = {};
       manual.forEach(a => { const k = (a.name || '').toLowerCase(); if (!latestByName[k] || a.date > latestByName[k].date) latestByName[k] = a; });
       const split = {};
-      Object.values(latestByName).forEach(a => { const t = a.type || 'Other'; split[t] = (split[t] || 0) + Number(a.value); });
-      invs.forEach(i => { const k = 'Investments'; split[k] = (split[k] || 0) + Number(i.current_value || 0); });
+      const meta = {};
+      Object.values(latestByName).forEach(a => { split[a.name] = Number(a.value); meta[a.name] = a.type || 'Other'; });
+      invs.forEach(i => { const k = i.name; split[k] = (split[k] || 0) + Number(i.current_value || 0); meta[k] = 'Investment'; });
       const total = Object.values(split).reduce((x, y) => x + y, 0);
       document.getElementById('astTotal').textContent = currency(total);
 
@@ -3482,7 +3483,7 @@
       document.getElementById('astSplit').innerHTML = rows.length ? rows.map(([t, v], i) => {
         const pct = total > 0 ? v / total * 100 : 0;
         return `<div style="margin-bottom:10px;">
-          <div style="display:flex;justify-content:space-between;font-size:13px;"><span>${t}</span><span><strong>${currency(v)}</strong> <span class="sub">${pct.toFixed(1)}%</span></span></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px;"><span>${t} <span class="sub" style="font-size:11px;">${meta[t] || ''}</span></span><span><strong>${currency(v)}</strong> <span class="sub">${pct.toFixed(1)}%</span></span></div>
           <div style="height:8px;background:rgba(255,255,255,0.07);border-radius:4px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:${colors[i % colors.length]};"></div></div>
         </div>`; }).join('') : '<div class="sub">No assets yet.</div>';
 
@@ -3536,7 +3537,7 @@
     function renderAssetRows(items) {
       const linked = (window.linkedInvestments || []).map(inv => `
         <tr style="background:rgba(59,158,255,0.06);">
-          <td>—</td>
+          <td>INV-${inv.id}</td>
           <td>${inv.name} <span class="sub" style="font-size:11px;">🔗 auto</span></td>
           <td>Investment</td>
           <td>${currency(inv.current_value)}</td>
