@@ -2803,6 +2803,10 @@
         if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
         const items = await response.json();
         window.assetCache = items;
+        try {
+          const ir = await authFetch(getInvestmentsEndpoint());
+          window.linkedInvestments = ir.ok ? await ir.json() : [];
+        } catch (e) { window.linkedInvestments = []; }
         renderAssetRows(items);
       } catch (error) {
         assetsTableBody.innerHTML = `<tr><td colspan="6" class="sub" style="color:#fecaca;">Could not load assets. ${error.message}</td></tr>`;
@@ -3433,11 +3437,20 @@
     }
 
     function renderAssetRows(items) {
-      if (!items.length) {
+      const linked = (window.linkedInvestments || []).map(inv => `
+        <tr style="background:rgba(59,158,255,0.06);">
+          <td>—</td>
+          <td>${inv.name} <span class="sub" style="font-size:11px;">🔗 auto</span></td>
+          <td>Investment</td>
+          <td>${currency(inv.current_value)}</td>
+          <td>Live</td>
+          <td><div class="actions"><button type="button" onclick="showSection('investment')">View</button></div></td>
+        </tr>`).join('');
+      if (!items.length && !linked) {
         assetsTableBody.innerHTML = '<tr><td colspan="6" class="sub">No assets match the current filter.</td></tr>';
         return;
       }
-      assetsTableBody.innerHTML = items.map(item => `
+      assetsTableBody.innerHTML = linked + items.map(item => `
         <tr>
           <td>${item.id}</td>
           <td>${item.name}</td>
@@ -3680,6 +3693,7 @@
       if (sectionId === 'transactions') loadTemplates();
       if (sectionId === 'stocks') loadStocksPortfolio();
       if (sectionId === 'planner') plInit();
+      if (sectionId === 'assets') loadAssets();
 
       // Close sidebar on mobile
       closeSidebar();
@@ -4391,6 +4405,43 @@
     }
 
     // ── Monthly update form ───────────────────────
+    // Auto-sync a Trading 212 investment from the live Stocks ISA data
+    async function syncT212FromStocks(invId) {
+      const msg = document.getElementById('invUpdateMsg');
+      msg.style.color = 'var(--muted)';
+      msg.textContent = '⏳ Fetching live values from Stocks ISA...';
+      try {
+        const pr = await authFetch(`${getStocksEndpoint()}portfolio`);
+        const pd = await pr.json();
+        if (!pr.ok) throw new Error(pd.detail || 'Could not load Stocks ISA data');
+        const invested = Number(pd.summary.total_invested) || 0;
+        const value    = Number(pd.summary.total_value) || 0;
+        const inv = allInvestmentsData.find(i => i.id == invId);
+        const now = new Date(), month = now.getMonth() + 1, year = now.getFullYear();
+
+        const hr   = await authFetch(`${getInvestmentsEndpoint()}${invId}/history`);
+        const hist = hr.ok ? await hr.json() : [];
+        const existing = hist.find(h => h.month === month && h.year === year);
+        const baseInvested = (inv ? inv.total_invested : 0) - (existing ? existing.amount_added : 0);
+        const amount = Math.round((invested - baseInvested) * 100) / 100;
+
+        const body = JSON.stringify({ month, year, amount_added: amount, current_value: value, note: 'Auto-synced from Stocks ISA' });
+        const url  = existing ? `${getInvestmentsEndpoint()}${invId}/history/${existing.id}` : `${getInvestmentsEndpoint()}${invId}/history`;
+        const res  = await authFetch(url, { method: existing ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Save failed');
+
+        document.getElementById('invUpdateAmount').value = amount;
+        document.getElementById('invUpdateValue').value  = value;
+        msg.style.color = 'var(--good)';
+        msg.textContent = `✅ Synced from Stocks ISA: invested ${currency(invested)}, value ${currency(value)} (${MONTH_NAMES_INV[month]} ${year}).`;
+        await loadInvestmentData();
+      } catch (e) {
+        msg.style.color = 'var(--bad)';
+        msg.textContent = 'Sync failed: ' + e.message;
+      }
+    }
+
     function selectInvestmentForUpdate(invId, invName, totalInvested) {
       document.getElementById('invUpdateInvId').value     = invId;
       document.getElementById('invUpdateTitle').textContent = `📅 Add Update — ${invName}`;
@@ -4408,6 +4459,9 @@
 
       // Scroll to update panel
       document.getElementById('invUpdatePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+      // Trading 212 updates itself from the Stocks ISA section
+      if (/trading\s*212/i.test(invName)) syncT212FromStocks(invId);
     }
 
     function resetInvUpdateForm() {
