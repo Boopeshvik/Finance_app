@@ -1382,6 +1382,25 @@
 
     <!-- ASSETS SECTION -->
     <section id="assets">
+      <div class="panel stack-gap" id="astOverview">
+        <h3>Total Assets Overview</h3>
+        <div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-end;margin:8px 0 14px;">
+          <div><div class="sub">Overall value</div><div id="astTotal" style="font-size:32px;font-weight:700;">—</div></div>
+          <div><div class="sub">Change vs previous point</div><div id="astChange" style="font-size:18px;font-weight:600;">—</div></div>
+        </div>
+        <div class="two-col">
+          <div>
+            <div class="sub" style="margin-bottom:8px;">Split by type</div>
+            <div id="astSplit"></div>
+          </div>
+          <div>
+            <div class="sub" style="margin-bottom:8px;">Value over time</div>
+            <div style="position:relative;height:240px;"><canvas id="astTrendChart"></canvas></div>
+          </div>
+        </div>
+        <div class="sub" id="astNote" style="margin-top:10px;font-size:12px;"></div>
+      </div>
+
       <div class="panel stack-gap">
         <h3>Assets Manager</h3>
         <div class="two-col">
@@ -2808,6 +2827,7 @@
           window.linkedInvestments = ir.ok ? await ir.json() : [];
         } catch (e) { window.linkedInvestments = []; }
         renderAssetRows(items);
+        buildAssetsOverview().catch(e => console.error('Assets overview error:', e));
       } catch (error) {
         assetsTableBody.innerHTML = `<tr><td colspan="6" class="sub" style="color:#fecaca;">Could not load assets. ${error.message}</td></tr>`;
       }
@@ -3434,6 +3454,83 @@
           </td>
         </tr>
       `).join('');
+    }
+
+    // ── Assets overview: total, split by type, trend line ──
+    let astTrendChartInst = null;
+    async function buildAssetsOverview() {
+      const manual = window.assetCache || [];
+      const invs   = window.linkedInvestments || [];
+      // latest history per investment
+      const hists = {};
+      await Promise.all(invs.map(async inv => {
+        try { const r = await authFetch(`${getInvestmentsEndpoint()}${inv.id}/history`); hists[inv.id] = r.ok ? await r.json() : []; }
+        catch (e) { hists[inv.id] = []; }
+      }));
+
+      // current split: latest snapshot per manual asset name + current investment values
+      const latestByName = {};
+      manual.forEach(a => { const k = (a.name || '').toLowerCase(); if (!latestByName[k] || a.date > latestByName[k].date) latestByName[k] = a; });
+      const split = {};
+      Object.values(latestByName).forEach(a => { const t = a.type || 'Other'; split[t] = (split[t] || 0) + Number(a.value); });
+      invs.forEach(i => { const k = 'Investments'; split[k] = (split[k] || 0) + Number(i.current_value || 0); });
+      const total = Object.values(split).reduce((x, y) => x + y, 0);
+      document.getElementById('astTotal').textContent = currency(total);
+
+      const colors = ['#3b9eff','#22c55e','#f59e0b','#a78bfa','#ef4444','#14b8a6','#ec4899'];
+      const rows = Object.entries(split).sort((a, b) => b[1] - a[1]);
+      document.getElementById('astSplit').innerHTML = rows.length ? rows.map(([t, v], i) => {
+        const pct = total > 0 ? v / total * 100 : 0;
+        return `<div style="margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;font-size:13px;"><span>${t}</span><span><strong>${currency(v)}</strong> <span class="sub">${pct.toFixed(1)}%</span></span></div>
+          <div style="height:8px;background:rgba(255,255,255,0.07);border-radius:4px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:${colors[i % colors.length]};"></div></div>
+        </div>`; }).join('') : '<div class="sub">No assets yet.</div>';
+
+      // trend: value as-of each date point
+      const today = new Date().toISOString().slice(0, 10);
+      const pts = new Set();
+      manual.forEach(a => { if (a.date && a.date <= today) pts.add(a.date); });
+      invs.forEach(i => (hists[i.id] || []).forEach(h => {
+        const last = new Date(h.year, h.month, 0); // last day of that month
+        const d = `${h.year}-${String(h.month).padStart(2,'0')}-${String(last.getDate()).padStart(2,'0')}`;
+        pts.add(d <= today ? d : today);
+      }));
+      pts.add(today);
+      const dates = [...pts].sort();
+      const valueAt = d => {
+        const seen = {};
+        manual.forEach(a => { if (a.date <= d) { const k = (a.name || '').toLowerCase(); if (!seen[k] || a.date > seen[k].date) seen[k] = a; } });
+        let v = Object.values(seen).reduce((x, a) => x + Number(a.value), 0);
+        invs.forEach(i => {
+          const hs = (hists[i.id] || []).filter(h => {
+            const last = new Date(h.year, h.month, 0);
+            const hd = `${h.year}-${String(h.month).padStart(2,'0')}-${String(last.getDate()).padStart(2,'0')}`;
+            return hd <= d;
+          });
+          if (hs.length) v += Number(hs[hs.length - 1].current_value);
+        });
+        return v;
+      };
+      const series = dates.map(valueAt);
+      series[series.length - 1] = total;  // "today" point matches the current total
+      const n = series.length;
+      const ch = document.getElementById('astChange');
+      if (n >= 2) {
+        const diff = series[n - 1] - series[n - 2];
+        ch.textContent = `${diff >= 0 ? '▲ +' : '▼ '}${currency(diff)}`;
+        ch.style.color = diff >= 0 ? 'var(--good)' : 'var(--bad)';
+      } else { ch.textContent = '—'; ch.style.color = ''; }
+
+      if (astTrendChartInst) { astTrendChartInst.destroy(); astTrendChartInst = null; }
+      const up = n < 2 || series[n - 1] >= series[0];
+      astTrendChartInst = new Chart(document.getElementById('astTrendChart').getContext('2d'), {
+        type: 'line',
+        data: { labels: dates, datasets: [{ label: 'Total assets', data: series, borderColor: up ? '#22c55e' : '#ef4444', backgroundColor: up ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.12)', fill: true, tension: 0.3, pointRadius: 3 }] },
+        options: { responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ' ' + currency(c.parsed.y) } } },
+          scales: { x: { ticks: { color: '#5a7a99' }, grid: { display: false } }, y: { ticks: { color: '#5a7a99', callback: v => currency(v) }, grid: { color: 'rgba(255,255,255,0.05)' } } } }
+      });
+      document.getElementById('astNote').textContent = 'Includes your manual assets (latest value of each) plus investments. If an item is in both lists (e.g. a pension), delete the manual one to avoid counting it twice.';
     }
 
     function renderAssetRows(items) {
