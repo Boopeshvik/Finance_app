@@ -65,8 +65,9 @@ Rules:
 - salary/refund/got paid = income; saved/invested/put into ISA or pension = investment; otherwise expense.
 - amount must be a positive number. If the message is not a transaction, return [].
 - JSON only, no extra text."""
-    msg = client.messages.create(model=MODEL, max_tokens=500, messages=[{"role": "user", "content": prompt}])
-    raw = msg.content[0].text.strip()
+    msg = client.messages.create(model=MODEL, max_tokens=2000, messages=[{"role": "user", "content": prompt}])
+    # newer models may return a thinking block first: join only the text blocks
+    raw = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
     if raw.startswith("```"):
         raw = raw.split("```")[1]
         if raw.startswith("json"):
