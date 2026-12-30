@@ -14,6 +14,7 @@ from models.goal import Goal
 from models.budget import Budget
 from models.user import User
 from routers.auth import get_current_user
+from routers.networth import compute_networth
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -170,27 +171,12 @@ def get_dashboard_overview(
     }
 
     # ── Net worth ────────────────────────────────────
-    latest_asset_date     = db.query(func.max(Asset.date)).filter(Asset.user_id == uid).scalar()
-    latest_liability_date = db.query(func.max(Liability.date)).filter(Liability.user_id == uid).scalar()
-
-    total_assets      = 0
-    total_liabilities = 0
-
-    if latest_asset_date:
-        total_assets = (
-            db.query(func.coalesce(func.sum(Asset.value), 0))
-            .filter(Asset.user_id == uid, Asset.date == latest_asset_date)
-            .scalar()
-        )
-
-    if latest_liability_date:
-        total_liabilities = (
-            db.query(func.coalesce(func.sum(Liability.amount), 0))
-            .filter(Liability.user_id == uid, Liability.date == latest_liability_date)
-            .scalar()
-        )
-
-    networth = total_assets - total_liabilities
+    nw = compute_networth(db, uid)
+    latest_asset_date     = nw["asset_snapshot_date"]
+    latest_liability_date = nw["liability_snapshot_date"]
+    total_assets          = nw["total_assets"]
+    total_liabilities     = nw["total_liabilities"]
+    networth              = nw["networth"]
 
     # ── Goals summary ────────────────────────────────
     goals = (
