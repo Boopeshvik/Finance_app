@@ -22,6 +22,67 @@ T212_TICKER_MAP = {
     "VWRL": "VWRL.L",
 }
 
+# Static ETF metadata (for LSE ETFs not covered by Finnhub free tier)
+ETF_STATIC_DATA = {
+    "VWRPL": {
+        "name": "Vanguard FTSE All-World (Acc)",
+        "index": "FTSE All-World",
+        "ter": 0.22,
+        "pe_ratio": 18.2,
+        "industry": "Global Equity ETF",
+        "52w_low": 115.0,
+        "52w_high": 145.0,
+        "dividend_yield": 1.8,
+        "beta": 1.0,
+        "market_cap_m": 50000,
+    },
+    "VWRPI": {
+        "name": "Vanguard FTSE All-World",
+        "index": "FTSE All-World",
+        "ter": 0.22,
+        "pe_ratio": 18.2,
+        "industry": "Global Equity ETF",
+        "52w_low": 100.0,
+        "52w_high": 130.0,
+        "dividend_yield": 1.8,
+        "beta": 1.0,
+        "market_cap_m": 50000,
+    },
+    "VUAGL": {
+        "name": "Vanguard S&P 500 (Acc)",
+        "index": "S&P 500",
+        "ter": 0.07,
+        "pe_ratio": 22.02,
+        "industry": "US Equity ETF",
+        "52w_low": 84.19,
+        "52w_high": 107.68,
+        "dividend_yield": 0.9,
+        "beta": 1.0,
+        "market_cap_m": 45000,
+    },
+    "VUAGI": {
+        "name": "Vanguard S&P 500",
+        "index": "S&P 500",
+        "ter": 0.07,
+        "pe_ratio": 22.02,
+        "industry": "US Equity ETF",
+        "52w_low": 84.19,
+        "52w_high": 107.68,
+        "dividend_yield": 0.9,
+        "beta": 1.0,
+        "market_cap_m": 45000,
+    },
+}
+
+
+def require_t212_owner(current_user: User = Depends(get_current_user)) -> User:
+    """The Trading 212 key in the environment belongs to ONE person.
+    Only that user may see its data. Set T212_OWNER_USERNAME in Render."""
+    owner = os.getenv("T212_OWNER_USERNAME", "").strip().lower()
+    if not owner or (current_user.username or "").strip().lower() != owner:
+        raise HTTPException(status_code=403, detail="Trading 212 is not connected for your account.")
+    return current_user
+
 
 def get_t212_headers():
     if T212_API_SECRET:
@@ -41,7 +102,27 @@ def display_ticker(t212_ticker: str) -> str:
     return t212_ticker.split("_")[0].upper()
 
 
-async def get_finnhub_data(ticker: str) -> dict:
+async def get_finnhub_data(ticker: str, plain_ticker: str = "") -> dict:
+    # Check static ETF data first
+    static = ETF_STATIC_DATA.get(plain_ticker.upper())
+    if static:
+        return {
+            "pe_ratio": static.get("pe_ratio"),
+            "eps": None,
+            "market_cap": static.get("market_cap_m"),
+            "revenue_ttm": None,
+            "free_cash_flow": None,
+            "debt_equity": None,
+            "dividend_yield": static.get("dividend_yield"),
+            "52w_high": static.get("52w_high"),
+            "52w_low": static.get("52w_low"),
+            "beta": static.get("beta"),
+            "industry": static.get("industry"),
+            "ter": static.get("ter"),
+            "index": static.get("index"),
+            "logo": None,
+        }
+    # Fallback to Finnhub for individual stocks
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             metrics_resp = await client.get(
@@ -66,6 +147,8 @@ async def get_finnhub_data(ticker: str) -> dict:
                 "52w_low": m.get("52WeekLow"),
                 "beta": m.get("beta"),
                 "industry": p.get("finnhubIndustry"),
+                "ter": None,
+                "index": None,
                 "logo": p.get("logo"),
             }
     except Exception:
@@ -73,7 +156,7 @@ async def get_finnhub_data(ticker: str) -> dict:
 
 
 @router.get("/portfolio")
-async def get_portfolio(current_user: User = Depends(get_current_user)):
+async def get_portfolio(current_user: User = Depends(require_t212_owner)):
     if not T212_API_KEY:
         raise HTTPException(status_code=503, detail="Trading 212 API key not configured")
 
@@ -173,7 +256,7 @@ async def get_portfolio(current_user: User = Depends(get_current_user)):
         ror = round((pnl / invested * 100), 2) if invested > 0 else 0
 
         # Finnhub fundamentals
-        fund = await get_finnhub_data(finn_ticker)
+        fund = await get_finnhub_data(finn_ticker, disp_ticker)
 
         enriched.append({
             "ticker": t212_ticker,
@@ -200,6 +283,8 @@ async def get_portfolio(current_user: User = Depends(get_current_user)):
             "52w_low": fund.get("52w_low"),
             "beta": fund.get("beta"),
             "industry": fund.get("industry"),
+            "ter": fund.get("ter"),
+            "index_tracked": fund.get("index"),
             "logo": fund.get("logo"),
         })
 
@@ -223,7 +308,7 @@ async def get_portfolio(current_user: User = Depends(get_current_user)):
 
 
 @router.get("/account")
-async def get_account(current_user: User = Depends(get_current_user)):
+async def get_account(current_user: User = Depends(require_t212_owner)):
     if not T212_API_KEY:
         raise HTTPException(status_code=503, detail="T212 API key not configured")
     try:
@@ -239,7 +324,7 @@ async def get_account(current_user: User = Depends(get_current_user)):
 
 
 @router.get("/history")
-async def get_history(current_user: User = Depends(get_current_user)):
+async def get_history(current_user: User = Depends(require_t212_owner)):
     if not T212_API_KEY:
         raise HTTPException(status_code=503, detail="T212 API key not configured")
     try:
@@ -259,7 +344,7 @@ async def get_history(current_user: User = Depends(get_current_user)):
 
 
 @router.get("/debug-history")
-async def debug_history(current_user: User = Depends(get_current_user)):
+async def debug_history(current_user: User = Depends(require_t212_owner)):
     """Debug endpoint to check order history processing"""
     headers = get_t212_headers()
     ticker_data = {}
