@@ -1030,7 +1030,7 @@
             <div class="sub">Save your regular transactions — apply them all in one click each month</div>
           </div>
           <div style="display:flex; gap:8px;">
-            <button onclick="openApplyTemplateModal()" style="padding:8px 18px; background:linear-gradient(135deg,#22c55e,#16a34a); border:none; border-radius:8px; color:#fff; font-weight:600; cursor:pointer; font-size:13px;">▶ Apply This Month</button>
+            <button onclick="openApplyTemplateModal()" style="padding:8px 18px; background:linear-gradient(135deg,#22c55e,#16a34a); border:none; border-radius:8px; color:#fff; font-weight:600; cursor:pointer; font-size:13px;">▶ Apply Templates</button>
             <button onclick="toggleTemplateForm()" id="tmplAddBtn" style="padding:8px 16px; background:var(--accent); border:none; border-radius:8px; color:#fff; font-weight:600; cursor:pointer; font-size:13px;">+ Add Template</button>
           </div>
         </div>
@@ -1088,7 +1088,11 @@
             </div>
             <div style="flex:1;">
               <label style="font-size:11px; color:var(--muted); display:block; margin-bottom:5px; text-transform:uppercase;">Year</label>
-              <input id="applyTmplYear" type="number" value="2026" min="2024" max="2030" style="width:100%;" />
+              <input id="applyTmplYear" type="number" value="2026" min="2024" max="2035" style="width:100%;" />
+            </div>
+            <div style="flex:0.7;">
+              <label style="font-size:11px; color:var(--muted); display:block; margin-bottom:5px; text-transform:uppercase;">Day</label>
+              <input id="applyTmplDay" type="number" value="1" min="1" max="31" style="width:100%;" />
             </div>
           </div>
 
@@ -5409,9 +5413,12 @@
     function openApplyTemplateModal() {
       if (!allTemplates.length) { alert('No templates yet. Add some templates first!'); return; }
 
+      // From the 20th onwards you are most likely planning next month, so default to that
       const now = new Date();
-      document.getElementById('applyTmplMonth').value = now.getMonth() + 1;
-      document.getElementById('applyTmplYear').value  = now.getFullYear();
+      const target = new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= 20 ? 1 : 0), 1);
+      document.getElementById('applyTmplMonth').value = target.getMonth() + 1;
+      document.getElementById('applyTmplYear').value  = target.getFullYear();
+      document.getElementById('applyTmplDay').value   = 1;
       document.getElementById('applyTmplMsg').textContent = '';
 
       // Build checklist
@@ -5457,6 +5464,8 @@
       const month = parseInt(document.getElementById('applyTmplMonth').value);
       const year  = parseInt(document.getElementById('applyTmplYear').value);
       const msg   = document.getElementById('applyTmplMsg');
+      const daysInMonth = new Date(year, month, 0).getDate();
+      const day = Math.min(Math.max(parseInt(document.getElementById('applyTmplDay').value) || 1, 1), daysInMonth);
 
       const checked = [...document.querySelectorAll('.apply-tmpl-check:checked')].map(c => parseInt(c.dataset.id));
       if (!checked.length) { msg.style.color = 'var(--warn)'; msg.textContent = 'Please select at least one template.'; return; }
@@ -5468,7 +5477,7 @@
         const res  = await authFetch(`${getTemplatesEndpoint()}apply`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ month, year, day: 1, ids: checked })
+          body: JSON.stringify({ month, year, day, ids: checked })
         });
         const data = await res.json();
 
