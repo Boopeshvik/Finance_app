@@ -12,7 +12,7 @@ Env vars:
   PUBLIC_BASE_URL        e.g. https://finance-app-t1am.onrender.com  (no trailing slash)
 """
 import os, re, json, hmac, hashlib, base64
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from xml.sax.saxutils import escape
 
 import anthropic
@@ -115,17 +115,87 @@ def describe(saved: list) -> str:
                      + (f" ({t.description})" if t.description else "") for t in saved)
 
 
-def month_summary(db: Session, uid: int) -> str:
+REPORT_WORDS = ("spent", "spend", "spending", "expense", "expenses", "income", "earned", "balance", "left",
+                "remaining", "saving", "savings", "saved", "summary", "report", "total", "so far",
+                "how much", "breakdown", "status")
+
+
+def detect_report(text: str):
+    """Return a period name if the message is a question about totals, else None.
+    Messages containing a number are treated as transactions ('spent 18 on dinner')."""
+    t = text.lower().strip()
+    if re.search(r"\d", t):
+        return None
+    if not any(w in t for w in REPORT_WORDS):
+        return None
+    if "yesterday" in t:
+        return "yesterday"
+    if "today" in t:
+        return "today"
+    if "last month" in t or "previous month" in t:
+        return "last_month"
+    if "week" in t:
+        return "week"
+    if "year" in t:
+        return "year"
+    return "month"
+
+
+def period_range(period: str):
     today = date.today()
+    if period == "today":
+        return today, today, "Today"
+    if period == "yesterday":
+        y = today - timedelta(days=1)
+        return y, y, "Yesterday"
+    if period == "week":
+        start = today - timedelta(days=today.weekday())
+        return start, today, f"This week (from {start.strftime('%a %d %b')})"
+    if period == "last_month":
+        end = today.replace(day=1) - timedelta(days=1)
+        return end.replace(day=1), end, end.strftime("%B %Y")
+    if period == "year":
+        return date(today.year, 1, 1), today, f"{today.year} so far"
+    return today.replace(day=1), today, f"{today.strftime('%B %Y')} so far"
+
+
+def build_report(db: Session, uid: int, period: str = "month") -> str:
+    start, end, label = period_range(period)
     rows = db.query(Transaction).filter(
-        Transaction.user_id == uid,
-        extract("month", Transaction.date) == today.month,
-        extract("year", Transaction.date) == today.year).all()
+        Transaction.user_id == uid, Transaction.date >= start, Transaction.date <= end).all()
+    if not rows:
+        return f"📊 *{label}*\nNo transactions recorded yet."
     inc = sum(r.amount for r in rows if r.type == "income")
     exp = sum(r.amount for r in rows if r.type == "expense")
     inv = sum(r.amount for r in rows if r.type == "investment")
-    return (f"📊 {today.strftime('%B %Y')}\nIncome £{inc:,.2f}\nSpent £{exp:,.2f}\n"
-            f"Invested £{inv:,.2f}\nLeft £{inc - exp - inv:,.2f}")
+
+    by_cat = {}
+    for r in rows:
+        if r.type == "expense":
+            by_cat[r.category] = by_cat.get(r.category, 0) + r.amount
+    ranked = sorted(by_cat.items(), key=lambda kv: kv[1], reverse=True)
+    top, rest = ranked[:8], ranked[8:]
+
+    lines = [f"📊 *{label}*", "",
+             f"💰 Income: £{inc:,.2f}",
+             f"💸 Spent: £{exp:,.2f}"]
+    if inv:
+        lines.append(f"📈 Invested: £{inv:,.2f}")
+    lines.append(f"🏦 Saved (income − spent): £{inc - exp:,.2f}")
+    lines.append(f"✅ Balance left: £{inc - exp - inv:,.2f}")
+    if top:
+        lines += ["", "*Spending by category*"]
+        for name, amt in top:
+            pct = amt / exp * 100 if exp else 0
+            lines.append(f"• {name}: £{amt:,.2f} ({pct:.0f}%)")
+        if rest:
+            other = sum(a for _, a in rest)
+            lines.append(f"• Other ({len(rest)}): £{other:,.2f}")
+    return "\n".join(lines)
+
+
+def month_summary(db: Session, uid: int) -> str:
+    return build_report(db, uid, "month")
 
 
 # ── In-app: type a sentence, it is saved ───────────────────
@@ -138,6 +208,9 @@ async def capture_text(data: TextIn, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)):
     if not data.text.strip():
         raise HTTPException(status_code=400, detail="Type something like: spent 18 on dinner")
+    period = detect_report(data.text)
+    if period:
+        return {"report": build_report(db, current_user.id, period).replace("*", "")}
     try:
         items = await run_in_threadpool(parse_with_ai, data.text, user_categories(db, current_user.id))
     except Exception as e:
@@ -217,9 +290,7 @@ async def whatsapp_webhook(request: Request, db: Session = Depends(get_db)):
 
     if cmd in ("help", "hi", "hello", "?"):
         return twiml("Just text what happened, e.g.\n• spent 18 on dinner\n• got paid 2400 salary\n• put 200 into ISA\n"
-                     "• 12 coffee and 40 petrol yesterday\nCommands: summary, undo")
-    if cmd in ("summary", "balance", "total"):
-        return twiml(month_summary(db, uid))
+                     "• 12 coffee and 40 petrol yesterday\nAsk: how much did I spend today / this week / this month?\nCommands: summary, undo")
     if cmd == "undo":
         ids = [int(i) for i in (lp.last_ids or "").split(",") if i]
         if not ids:
@@ -228,6 +299,10 @@ async def whatsapp_webhook(request: Request, db: Session = Depends(get_db)):
         lp.last_ids = None
         db.commit()
         return twiml(f"↩️ Removed your last {len(ids)} entr{'y' if len(ids) == 1 else 'ies'}.")
+
+    period = detect_report(body)
+    if period:
+        return twiml(build_report(db, uid, period))
 
     try:
         items = await run_in_threadpool(parse_with_ai, body, user_categories(db, uid))

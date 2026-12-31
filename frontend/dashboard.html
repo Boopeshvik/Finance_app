@@ -5664,6 +5664,7 @@
         const res = await authFetch(`${getApiBase()}/capture/text`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Could not save');
+        if (data.report) { msg.style.color = 'var(--text)'; msg.textContent = data.report; return; }
         msg.style.color = 'var(--good)';
         msg.textContent = data.saved.map(t => `✅ ${t.type} · ${t.category} · ${currency(t.amount)} · ${t.date}`).join('\n');
         input.value = '';
