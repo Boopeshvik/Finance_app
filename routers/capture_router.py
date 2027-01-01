@@ -27,11 +27,15 @@ from models.transaction import Transaction
 from models.category import Category
 from models.user import User
 from routers.auth import get_current_user
+from routers.onboarding import (create_investor_user, make_login_url, seed_sample_data,
+                                clear_user_data, is_investor)
 
 router = APIRouter(prefix="/capture", tags=["Capture"])
 client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
 MODEL = os.getenv("CAPTURE_MODEL", "claude-haiku-5-5")
 VALID_TYPES = ["income", "expense", "investment"]
+DAILY_LIMIT = int(os.getenv("DAILY_AI_LIMIT", "40"))     # AI-parsed messages per number per day
+_usage = {}                                               # (phone, day) -> count (resets on restart)
 
 
 class LinkedPhone(Base):
@@ -159,6 +163,10 @@ def period_range(period: str):
     return today.replace(day=1), today, f"{today.strftime('%B %Y')} so far"
 
 
+def money(x: float) -> str:
+    return f"-£{abs(x):,.2f}" if x < 0 else f"£{x:,.2f}"
+
+
 def build_report(db: Session, uid: int, period: str = "month") -> str:
     start, end, label = period_range(period)
     rows = db.query(Transaction).filter(
@@ -177,12 +185,12 @@ def build_report(db: Session, uid: int, period: str = "month") -> str:
     top, rest = ranked[:8], ranked[8:]
 
     lines = [f"📊 *{label}*", "",
-             f"💰 Income: £{inc:,.2f}",
-             f"💸 Spent: £{exp:,.2f}"]
+             f"💰 Income: {money(inc)}",
+             f"💸 Spent: {money(exp)}"]
     if inv:
-        lines.append(f"📈 Invested: £{inv:,.2f}")
-    lines.append(f"🏦 Saved (income − spent): £{inc - exp:,.2f}")
-    lines.append(f"✅ Balance left: £{inc - exp - inv:,.2f}")
+        lines.append(f"📈 Invested: {money(inv)}")
+    lines.append(f"🏦 Saved (income − spent): {money(inc - exp)}")
+    lines.append(f"✅ Balance left: {money(inc - exp - inv)}")
     if top:
         lines += ["", "*Spending by category*"]
         for name, amt in top:
@@ -272,6 +280,40 @@ def valid_twilio_signature(url: str, params: dict, signature: str) -> bool:
     return hmac.compare_digest(expected, signature)
 
 
+WELCOME = (
+    "👋 Welcome to FinanceOS!\n\n"
+    "Your account is ready and filled with SAMPLE data so you can explore straight away.\n\n"
+    "🌐 Open the web app (link works once, for {mins} minutes):\n{url}\n\n"
+    "💬 Try texting me:\n"
+    "• spent 18 on dinner outside\n"
+    "• how much did I spend this week?\n"
+    "• undo\n\n"
+    "Other commands: login (new web link), reset demo (reload sample data), help"
+)
+
+
+def onboard_new_number(db: Session, phone: str, body: str) -> Response:
+    code = os.getenv("INVITE_CODE", "").strip()
+    if code:
+        m = re.match(r"^\s*start\s+(\S+)\s*$", body, re.I)
+        if not m or m.group(1).lower() != code.lower():
+            return twiml("👋 Welcome to FinanceOS, an invite-only preview.\nReply with: start YOUR-INVITE-CODE")
+    user = create_investor_user(db)
+    db.add(LinkedPhone(user_id=user.id, phone=phone))
+    db.commit()
+    seed_sample_data(db, user.id)
+    from routers.onboarding import LINK_MINUTES
+    return twiml(WELCOME.format(url=make_login_url(db, user.id), mins=LINK_MINUTES))
+
+
+def over_daily_limit(phone: str) -> bool:
+    key = (phone, date.today().isoformat())
+    for k in [k for k in _usage if k[1] != key[1]]:
+        _usage.pop(k, None)
+    _usage[key] = _usage.get(key, 0) + 1
+    return _usage[key] > DAILY_LIMIT
+
+
 @router.post("/whatsapp")
 async def whatsapp_webhook(request: Request, db: Session = Depends(get_db)):
     form = await request.form()
@@ -284,13 +326,28 @@ async def whatsapp_webhook(request: Request, db: Session = Depends(get_db)):
     body = (params.get("Body") or "").strip()
     lp = db.query(LinkedPhone).filter(LinkedPhone.phone == phone).first()
     if not lp:
-        return twiml("I don't know this number yet. Open FinanceOS → Transactions → WhatsApp and link it first.")
+        return onboard_new_number(db, phone, body)
     uid = lp.user_id
-    cmd = body.lower()
+    cmd = body.lower().strip()
+    me = db.query(User).filter(User.id == uid).first()
+
+    if cmd in ("login", "link", "web", "app"):
+        from routers.onboarding import LINK_MINUTES
+        return twiml(f"🌐 Your login link (single use, {LINK_MINUTES} min):\n{make_login_url(db, uid)}")
+    if cmd in ("reset demo", "reload sample", "sample data"):
+        if not (me and is_investor(me)):
+            return twiml("That command is only for demo accounts.")
+        clear_user_data(db, uid); seed_sample_data(db, uid)
+        return twiml("♻️ Sample data reloaded.")
+    if cmd == "clear all data":
+        if not (me and is_investor(me)):
+            return twiml("That command is only for demo accounts.")
+        clear_user_data(db, uid)
+        return twiml("🧹 All data cleared. Start fresh: text what you spend, e.g. 'spent 5 on coffee'.")
 
     if cmd in ("help", "hi", "hello", "?"):
         return twiml("Just text what happened, e.g.\n• spent 18 on dinner\n• got paid 2400 salary\n• put 200 into ISA\n"
-                     "• 12 coffee and 40 petrol yesterday\nAsk: how much did I spend today / this week / this month?\nCommands: summary, undo")
+                     "• 12 coffee and 40 petrol yesterday\nAsk: how much did I spend today / this week / this month?\nCommands: summary, undo, login (web link), reset demo")
     if cmd == "undo":
         ids = [int(i) for i in (lp.last_ids or "").split(",") if i]
         if not ids:
@@ -303,6 +360,9 @@ async def whatsapp_webhook(request: Request, db: Session = Depends(get_db)):
     period = detect_report(body)
     if period:
         return twiml(build_report(db, uid, period))
+
+    if over_daily_limit(phone):
+        return twiml(f"You've reached today's limit of {DAILY_LIMIT} messages. Try again tomorrow.")
 
     try:
         items = await run_in_threadpool(parse_with_ai, body, user_categories(db, uid))

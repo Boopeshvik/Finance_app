@@ -450,6 +450,29 @@
         else login();
       }
     });
+
+    // ── Sign in with a one-time link sent over WhatsApp: login.html?token=... ──
+    (async function magicLogin() {
+      const token = new URLSearchParams(window.location.search).get("token");
+      if (!token) return;
+      const cover = document.createElement("div");
+      cover.style.cssText = "position:fixed;inset:0;z-index:9999;background:#080d14;color:#e2eaf5;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-size:17px;text-align:center;padding:24px;";
+      cover.textContent = "Signing you in… (the first load can take up to a minute)";
+      document.body.appendChild(cover);
+      try {
+        const res = await fetch(API + "/onboarding/exchange", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || "Login link not valid");
+        localStorage.setItem("token", data.access_token);
+        window.location = "./dashboard.html";
+      } catch (e) {
+        cover.textContent = "⚠ " + e.message + "  Text “login” to the FinanceOS WhatsApp number for a fresh link.";
+      }
+    })();
   </script>
 
   <script>

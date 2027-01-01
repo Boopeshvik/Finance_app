@@ -805,6 +805,13 @@
       <div id="errorBox" class="error"></div>
 
       <!-- DASHBOARD SECTION -->
+    <div id="investorBanner" style="display:none;margin-bottom:16px;padding:12px 16px;border-radius:12px;background:rgba(59,158,255,0.10);border:1px solid rgba(59,158,255,0.35);font-size:13px;align-items:center;gap:10px;flex-wrap:wrap;">
+      <span>👋 <strong>Demo account</strong> — everything you see is sample data. Explore freely, or text the FinanceOS WhatsApp number to add your own.</span>
+      <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;">
+        <button onclick="demoReload()" style="padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--text);cursor:pointer;">Reload sample data</button>
+        <button onclick="demoClear()" style="padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--text);cursor:pointer;">Start fresh (clear all)</button>
+      </span>
+    </div>
     <section id="dashboard">
 
       <!-- ── DASHBOARD DATE FILTER ── -->
@@ -5693,6 +5700,27 @@
     async function waUnlink() {
       try { await authFetch(`${getApiBase()}/capture/link-phone`, { method: 'DELETE' }); document.getElementById('waPhone').value = ''; waRefresh(); } catch (e) {}
     }
+
+    // ── Demo / investor account banner ──
+    async function initInvestorBanner() {
+      try {
+        const r = await authFetch(`${getApiBase()}/onboarding/me`);
+        if (!r.ok) return;
+        const d = await r.json();
+        if (d.investor) document.getElementById('investorBanner').style.display = 'flex';
+      } catch (e) {}
+    }
+    async function demoReload() {
+      if (!confirm('Replace everything in this account with fresh sample data?')) return;
+      try { await authFetch(`${getApiBase()}/onboarding/load-sample`, { method: 'POST' }); location.reload(); }
+      catch (e) { alert('Could not reload: ' + e.message); }
+    }
+    async function demoClear() {
+      if (!confirm('Delete ALL data in this demo account and start with a blank slate?')) return;
+      try { await authFetch(`${getApiBase()}/onboarding/clear-data`, { method: 'DELETE' }); location.reload(); }
+      catch (e) { alert('Could not clear: ' + e.message); }
+    }
+    initInvestorBanner();
 
     // Set dashboard filter to current month/year on load
     (function() {

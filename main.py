@@ -22,7 +22,7 @@ from routers.stocks_router import router as stocks_router
 from routers.templates_router import router as templates_router
 from routers.planner_router import router as planner_router
 from routers.capture_router import router as capture_router
-
+from routers.onboarding_router import router as onboarding_router
 
 from models.user import User
 from models.transaction import Transaction
@@ -81,6 +81,7 @@ app.include_router(stocks_router)
 app.include_router(templates_router)
 app.include_router(planner_router)
 app.include_router(capture_router)
+app.include_router(onboarding_router)
 
 
 
