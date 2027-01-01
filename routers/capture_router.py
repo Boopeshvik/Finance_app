@@ -27,7 +27,7 @@ from models.transaction import Transaction
 from models.category import Category
 from models.user import User
 from routers.auth import get_current_user
-from routers.onboarding import (create_investor_user, make_login_url, seed_sample_data,
+from routers.onboarding_router import (create_investor_user, make_login_url, seed_sample_data,
                                 clear_user_data, is_investor)
 
 router = APIRouter(prefix="/capture", tags=["Capture"])
@@ -302,7 +302,7 @@ def onboard_new_number(db: Session, phone: str, body: str) -> Response:
     db.add(LinkedPhone(user_id=user.id, phone=phone))
     db.commit()
     seed_sample_data(db, user.id)
-    from routers.onboarding import LINK_MINUTES
+    from routers.onboarding_router import LINK_MINUTES
     return twiml(WELCOME.format(url=make_login_url(db, user.id), mins=LINK_MINUTES))
 
 
@@ -332,7 +332,7 @@ async def whatsapp_webhook(request: Request, db: Session = Depends(get_db)):
     me = db.query(User).filter(User.id == uid).first()
 
     if cmd in ("login", "link", "web", "app"):
-        from routers.onboarding import LINK_MINUTES
+        from routers.onboarding_router import LINK_MINUTES
         return twiml(f"🌐 Your login link (single use, {LINK_MINUTES} min):\n{make_login_url(db, uid)}")
     if cmd in ("reset demo", "reload sample", "sample data"):
         if not (me and is_investor(me)):
